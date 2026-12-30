@@ -9,14 +9,22 @@ import {
   waitActivity,
 } from "./cc"
 
-// Constant Contact statuses that mean the person has stopped taking emails.
-const OPT_OUT = ["unsubscribed", "deleted"]
+// A contact has stopped taking emails when its email permission is
+// "unsubscribed", or when the contact was deleted, which Constant Contact
+// shows with a `deleted_at` date. There is no `status` on the email address.
+function optedOut(contact: Contact) {
+  return Boolean(contact.deleted_at) || (contact.email_address && contact.email_address.permission_to_send) === "unsubscribed"
+}
 
 type Person = {
   id: string
   data: { email?: string; firstName?: string; lastName?: string; doNotContact?: boolean }
 }
-type Contact = { contact_id: string; email_address?: { address?: string; status?: string } }
+type Contact = {
+  contact_id: string
+  deleted_at?: string
+  email_address?: { address?: string; permission_to_send?: string }
+}
 type Entry = {
   name: string
   listId: string
@@ -215,8 +223,7 @@ function syncInitiative(
   // unticks it: to bring someone back, resubscribe them in Constant Contact.
   for (const email of Array.from(contacts.keys())) {
     const contact = contacts.get(email)!
-    const status = contact.email_address && contact.email_address.status
-    if (!status || !OPT_OUT.includes(status)) continue
+    if (!optedOut(contact)) continue
     const person = byEmail.get(email)
     if (!person) continue
     entry.flagged += 1
