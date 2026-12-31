@@ -12,22 +12,45 @@
     "records.read:person",
     "records.write:person"
   ],
+  "setup": {
+    "objects": [
+      "objects/syncFilter.json"
+    ]
+  },
   "connections": [
     {
       "id": "cc",
       "label": "Constant Contact",
-      "hosts": ["api.cc.email"],
-      "auth": { "kind": "bearer", "token": "apiKey" },
+      "hosts": [
+        "api.cc.email"
+      ],
+      "auth": {
+        "kind": "bearer",
+        "token": "apiKey"
+      },
       "fields": [
-        { "key": "apiKey", "label": "API key", "secret": true }
+        {
+          "key": "apiKey",
+          "label": "API key",
+          "secret": true
+        }
       ]
     }
   ],
   "logic": {
     "entry": "logic/index.ts",
-    "schedules": [{ "name": "sync", "every": "day" }]
+    "schedules": [
+      {
+        "name": "sync",
+        "every": "day"
+      }
+    ]
   },
   "screens": [
-    { "id": "overview", "title": "Constant Contact lists", "audience": "admins" }
+    {
+      "id": "overview",
+      "title": "Constant Contact lists",
+      "audience": "admins"
+    }
   ]
 }

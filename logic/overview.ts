@@ -9,6 +9,7 @@ interface List {
   added: number
   removed: number
   left: number
+  filtered: number
   flagged: number
   noEmail: number
   state: string
@@ -17,9 +18,12 @@ interface List {
 
 interface Report {
   ready: boolean
+  // Set when the job didn't sync: whether the keys are saved, and what is
+  // wrong with the filters.
+  keys?: boolean
   ranAt: string
   account: { name?: string; firstName?: string; lastName?: string }
-  totals: { members: number; added: number; removed: number; left: number; flagged: number; noEmail: number }
+  totals: { members: number; added: number; removed: number; left: number; filtered: number; flagged: number; noEmail: number }
   lists: List[]
   problems: string[]
 }
@@ -29,13 +33,24 @@ export const overview = {
     const report = store.getShared("lastRun") as Report | null
     const who = context.user.name || "there"
 
+    if (report && !report.ready && report.keys) {
+      return [
+        {
+          type: "alert",
+          tone: "warning",
+          title: "The sync filters need a look",
+          text: `Hi ${who}, nothing was copied, because the job only copies who and what the Sync filters name. ${(report.problems || []).join(". ")}. Add at least one People filter and one Initiative filter under Sync filters, then run the job now under Setup › Scheduled jobs.`,
+        },
+      ]
+    }
+
     if (!report || !report.ready) {
       return [
         {
           type: "alert",
           tone: "warning",
           title: "Nothing has been copied to Constant Contact yet",
-          text: `Hi ${who}, the daily job needs Constant Contact's keys before it can do anything. Open the plugin's Connections under Setup › Plugins and save them, then run the job now under Setup › Scheduled jobs.`,
+          text: `Hi ${who}, the daily job needs Constant Contact's keys, and at least one People filter and one Initiative filter under Sync filters, before it can do anything. Open the plugin's Connections under Setup › Plugins and save the keys, add the filters, then run the job now under Setup › Scheduled jobs.`,
         },
       ]
     }
@@ -48,7 +63,7 @@ export const overview = {
       {
         type: "text",
         tone: "muted",
-        text: `Hi ${who}, this is the run from ${report.ranAt}${account.name ? ` against the ${account.name} account` : ""}. Each Initiative has a list of its own, named after it. The job adds members who are missing, takes off anyone MissionFlow marks "Do Not Contact" and anyone who left the Initiative, and ticks that box for anyone Constant Contact has unsubscribed or deleted. People taken off for a reason you didn't expect are counted apart, so a surprising number is easy to spot. It never unticks the box: to bring someone back, resubscribe them in Constant Contact first.`,
+        text: `Hi ${who}, this is the run from ${report.ranAt}${account.name ? ` against the ${account.name} account` : ""}. Each Initiative the Initiative filters pick has a list of its own, named after it. The job adds members who are missing, takes off anyone MissionFlow marks "Do Not Contact", anyone who left the Initiative, and anyone outside the People filter, and ticks that box for anyone Constant Contact has unsubscribed or deleted. People taken off for a reason you didn't expect are counted apart, so a surprising number is easy to spot. It never unticks the box: to bring someone back, resubscribe them in Constant Contact first.`,
       },
       {
         type: "stats",
@@ -57,6 +72,7 @@ export const overview = {
           { label: "Added to lists", value: totals.added },
           { label: "Off for \"Do Not Contact\"", value: totals.removed },
           { label: "Off for leaving", value: totals.left },
+          { label: "Off for the People filter", value: totals.filtered },
           { label: "Marked \"Do Not Contact\"", value: totals.flagged },
           { label: "No email address", value: totals.noEmail },
         ],
@@ -70,6 +86,7 @@ export const overview = {
           { key: "added", label: "Added" },
           { key: "removed", label: "Off for \"Do Not Contact\"" },
           { key: "left", label: "Off for leaving" },
+          { key: "filtered", label: "Off for the People filter" },
           { key: "flagged", label: "Marked off" },
           { key: "note", label: "Note" },
         ],
@@ -79,6 +96,7 @@ export const overview = {
           added: list.added,
           removed: list.removed,
           left: list.left,
+          filtered: list.filtered,
           flagged: list.flagged,
           note: list.created ? `List made this run${list.note ? `. ${list.note}` : ""}` : list.note,
         })),
