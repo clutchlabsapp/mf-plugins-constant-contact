@@ -1,4 +1,5 @@
 import { connections, records, store } from "mission-flow"
+import { type Filters, loadFilters } from "./filters"
 import {
   accountSummary,
   createList,
@@ -9,14 +10,22 @@ import {
   waitActivity,
 } from "./cc"
 
-// Constant Contact statuses that mean the person has stopped taking emails.
-const OPT_OUT = ["unsubscribed", "deleted"]
+// A contact has stopped taking emails when its email permission is
+// "unsubscribed", or when the contact was deleted, which Constant Contact
+// shows with a `deleted_at` date. There is no `status` on the email address.
+function optedOut(contact: Contact) {
+  return Boolean(contact.deleted_at) || (contact.email_address && contact.email_address.permission_to_send) === "unsubscribed"
+}
 
 type Person = {
   id: string
   data: { email?: string; firstName?: string; lastName?: string; doNotContact?: boolean }
 }
-type Contact = { contact_id: string; email_address?: { address?: string; status?: string } }
+type Contact = {
+  contact_id: string
+  deleted_at?: string
+  email_address?: { address?: string; permission_to_send?: string }
+}
 type Entry = {
   name: string
   listId: string
@@ -25,14 +34,16 @@ type Entry = {
   added: number
   removed: number
   left: number
+  filtered: number
   flagged: number
   noEmail: number
   state: string
   note: string
 }
 // `removed` counts people taken off for "Do Not Contact"; `left` counts people
-// taken off because they are no longer members. They are reported apart, so a
-// big number in one is easy to tell from a big number in the other.
+// taken off because they are no longer members; `filtered` counts people taken
+// off because they no longer match the People filter. They are reported apart,
+// so a big number in one is easy to tell from a big number in another.
 
 // Reads every page of a record search, not just the first 200.
 function all(object: string, query: object = {}) {
@@ -49,19 +60,34 @@ function emailOf(person: Person) {
   return (person.data.email || "").toLowerCase()
 }
 
+// The plugin's own object, where an administrator keeps the sync filters.
+const FILTERS = "ccsync__syncFilter"
+
 export function run() {
-  if (!connections.get("cc").ready) {
-    console.log("Constant Contact is not set up, so nothing was synced")
-    store.set("lastRun", { ready: false, ranAt: new Date().toISOString() })
+  // Nothing is synced until the keys are saved and the filters say who and
+  // what. Each missing piece gets a line in the log, and the screen lists them.
+  const ready = connections.get("cc").ready
+  const filters = loadFilters(FILTERS)
+  if (!ready) console.log("Constant Contact is not set up, so nothing was synced")
+  for (const problem of filters.problems) console.log(`${problem}, so nothing was synced`)
+  if (!ready || filters.problems.length) {
+    store.set("lastRun", { ready: false, keys: ready, ranAt: new Date().toISOString(), problems: filters.problems })
     return
   }
-  store.set("lastRun", reconcile())
+  store.set("lastRun", reconcile(filters))
 }
 
-function reconcile() {
+function reconcile(filters: Filters) {
   const account = accountSummary()
-  const initiatives = all("initiative", {}).filter(i => i.data.status !== "cancelled")
+  const initiatives = all("initiative", { filters: filters.initiative })
   const people = all("person", {}) as Person[]
+  // People who match the People filter. Everyone else is taken off every list
+  // they are on, as if they had left the Initiative.
+  const matching = new Set(all("person", { filters: filters.person }).map((p) => p.id))
+  const outside = new Set<string>()
+  for (const person of people) {
+    if (!matching.has(person.id) && emailOf(person)) outside.add(emailOf(person))
+  }
   const byPersonId = new Map(people.map(p => [p.id, p]))
   const byEmail = new Map<string, Person>()
   for (const person of people) {
@@ -74,7 +100,7 @@ function reconcile() {
     if (row.data.status === "declined") continue
     const initiativeId = row.references.initiative && row.references.initiative.id
     const personId = row.references.person && row.references.person.id
-    if (!initiativeId || !personId || !byPersonId.has(personId)) continue
+    if (!initiativeId || !personId || !matching.has(personId)) continue
     const ids = memberIds.get(initiativeId) || []
     if (!ids.includes(personId)) ids.push(personId)
     memberIds.set(initiativeId, ids)
@@ -82,17 +108,18 @@ function reconcile() {
 
   const lists = []
   const problems = []
-  const totals = { members: 0, added: 0, removed: 0, left: 0, flagged: 0, noEmail: 0 }
+  const totals = { members: 0, added: 0, removed: 0, left: 0, filtered: 0, flagged: 0, noEmail: 0 }
   for (const initiative of initiatives) {
-    const entry = syncInitiative(initiative, memberIds.get(initiative.id) || [], byPersonId, byEmail)
+    const entry = syncInitiative(initiative, memberIds.get(initiative.id) || [], byPersonId, byEmail, outside)
     lists.push(entry)
     console.log(
-      `${entry.name}: ${entry.members} members, ${entry.added} added, ${entry.removed} marked off, ${entry.left} left the Initiative, ${entry.flagged} marked Do Not Contact`,
+      `${entry.name}: ${entry.members} members, ${entry.added} added, ${entry.removed} marked off, ${entry.left} left the Initiative, ${entry.filtered} outside the People filter, ${entry.flagged} marked Do Not Contact`,
     )
     totals.members += entry.members
     totals.added += entry.added
     totals.removed += entry.removed
     totals.left += entry.left
+    totals.filtered += entry.filtered
     totals.flagged += entry.flagged
     totals.noEmail += entry.noEmail
     if (entry.note) problems.push(`${entry.name}: ${entry.note}`)
@@ -113,6 +140,7 @@ function syncInitiative(
   ids: string[],
   byPersonId: Map<string, Person>,
   byEmail: Map<string, Person>,
+  outside: Set<string>,
 ): Entry {
   const entry: Entry = {
     name: initiative.data.name,
@@ -122,6 +150,7 @@ function syncInitiative(
     added: 0,
     removed: 0,
     left: 0,
+    filtered: 0,
     flagged: 0,
     noEmail: 0,
     state: "",
@@ -185,17 +214,18 @@ function syncInitiative(
     entry.added += batch.length
   }
 
-  // Take off the list anyone MissionFlow marks "Do Not Contact", and anyone
-  // who left the Initiative. Contacts that match no one in MissionFlow stay.
-  const drop: { contactId: string; left: boolean }[] = []
+  // Take off the list anyone MissionFlow marks "Do Not Contact", anyone who
+  // left the Initiative, and anyone outside the People filter. Contacts that
+  // match no one in MissionFlow stay.
+  const drop: { contactId: string; why: "removed" | "left" | "filtered" }[] = []
   for (const email of blocked) {
     const contact = contacts.get(email)
-    if (contact) drop.push({ contactId: contact.contact_id, left: false })
+    if (contact) drop.push({ contactId: contact.contact_id, why: "removed" })
   }
   for (const email of Array.from(contacts.keys())) {
     if (memberEmails.has(email) || blocked.includes(email)) continue
     if (!byEmail.has(email)) continue
-    drop.push({ contactId: contacts.get(email)!.contact_id, left: true })
+    drop.push({ contactId: contacts.get(email)!.contact_id, why: outside.has(email) ? "filtered" : "left" })
   }
   for (let start = 0; start < drop.length; start += 500) {
     const batch = drop.slice(start, start + 500)
@@ -204,10 +234,7 @@ function syncInitiative(
       "Taking people off the list",
       waitActivity(removeFromList(list.list_id, batch.map((one) => one.contactId))),
     )
-    for (const one of batch) {
-      if (one.left) entry.left += 1
-      else entry.removed += 1
-    }
+    for (const one of batch) entry[one.why] += 1
   }
 
   // Read each contact's status. Someone who unsubscribed, or whose contact was
@@ -215,8 +242,7 @@ function syncInitiative(
   // unticks it: to bring someone back, resubscribe them in Constant Contact.
   for (const email of Array.from(contacts.keys())) {
     const contact = contacts.get(email)!
-    const status = contact.email_address && contact.email_address.status
-    if (!status || !OPT_OUT.includes(status)) continue
+    if (!optedOut(contact)) continue
     const person = byEmail.get(email)
     if (!person) continue
     entry.flagged += 1
