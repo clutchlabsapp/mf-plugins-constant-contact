@@ -1,6 +1,7 @@
 Feature: Constant Contact Lists reports what the daily job did
 
-  The plugin's screen shows the last run of its daily job. Until an administrator
+  The plugin's screen holds the sync filters, a preview of who the next run
+  would sync, and the last run of its daily job. Until an administrator
   saves Constant Contact's keys, the job makes no calls at all, and the screen
   says so instead of numbers.
 
@@ -10,6 +11,10 @@ Feature: Constant Contact Lists reports what the daily job did
     When I open the plugin's screen "overview"
     Then I see the heading "Constant Contact lists"
     And I see 'Nothing has been copied to Constant Contact yet'
+    And I see the heading "Who and what is synced"
+    And I see the heading "Filters"
+    And I see the heading "Preview"
+    And I see the heading "The last run"
 
   Scenario: The plugin names the service it needs keys for
     Given I am logged in as the administrator
